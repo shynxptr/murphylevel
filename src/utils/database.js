@@ -741,6 +741,7 @@ const DEFAULT_WALLET_CAP = 75;              // Limit maksimal saldo dompet poin 
 const DEFAULT_MAX_SERVER_CUSTOM_ROLES = 75; // Maksimal 75 Custom Role aktif di server (dari ~100 sisa slot role)
 const DEFAULT_MIN_OVERALL_LEVEL = 10;       // Wajib minimal Overall Level 10 untuk membuat Custom Role baru
 const DEFAULT_MAX_DURATION_DAYS = 60;       // Batas maksimal tumpuk durasi perpanjangan (60 Hari)
+const DEFAULT_DAILY_TRANSFER_LIMIT = 20;    // Limit maksimal kirim poin per user per hari (reset 00:00 WIB)
 const DEFAULT_ANCHOR_ROLE_ID = '1559902612692664332'; // Role bot utama sebagai patokan posisi Custom Role tepat di bawahnya
 const XP_PER_ACTIVITY_POINT = 1500;         // Setiap 1.500 Total XP gabungan dapat +1 Poin grinding berkelanjutan
 
@@ -990,6 +991,135 @@ function adjustBonusPoints(guildId, userId, delta) {
   return getPointsData(guildId, userId);
 }
 
+// ============= POINT TRANSFER & DAILY LIMIT =============
+
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+/**
+ * Ambil string tanggal hari ini dalam zona waktu WIB (YYYY-MM-DD)
+ */
+function getWibDateKey(now = Date.now()) {
+  const wib = new Date(now + WIB_OFFSET_MS);
+  const y = wib.getUTCFullYear();
+  const m = String(wib.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(wib.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Ambil Unix timestamp (detik) untuk jam 00:00 WIB berikutnya (waktu reset limit harian)
+ */
+function getNextWibMidnightTimestamp(now = Date.now()) {
+  const wibMs = now + WIB_OFFSET_MS;
+  const nextMidnightWibMs = (Math.floor(wibMs / DAY_MS) + 1) * DAY_MS;
+  return Math.floor((nextMidnightWibMs - WIB_OFFSET_MS) / 1000);
+}
+
+/**
+ * Cek status limit transfer harian milik user (reset otomatis tiap jam 00:00 WIB)
+ */
+function getDailyTransferStatus(guildId, userId, now = Date.now()) {
+  const cfg = getCustomRoleConfig(guildId);
+  const limit = cfg.dailyTransferLimit;
+  const todayKey = getWibDateKey(now);
+  const record = db.get(`transferDaily_${guildId}_${userId}`);
+  const sent = record && record.date === todayKey ? Math.max(0, Math.floor(record.sent || 0)) : 0;
+
+  return {
+    date: todayKey,
+    sent,
+    limit,
+    remaining: Math.max(0, limit - sent),
+    enabled: limit > 0,
+    resetTimestamp: getNextWibMidnightTimestamp(now),
+  };
+}
+
+/**
+ * Transfer poin dari satu user ke user lain (0% pajak, limit kirim harian, hormati batas dompet penerima)
+ */
+function transferPoints(guildId, senderId, receiverId, amount, now = Date.now()) {
+  const cleanAmount = Math.floor(Number(amount));
+  if (!Number.isFinite(cleanAmount) || cleanAmount < 1) {
+    return { success: false, error: 'invalid_amount' };
+  }
+
+  if (String(senderId) === String(receiverId)) {
+    return { success: false, error: 'self_transfer' };
+  }
+
+  const daily = getDailyTransferStatus(guildId, senderId, now);
+  if (!daily.enabled) {
+    return { success: false, error: 'transfer_disabled' };
+  }
+
+  if (cleanAmount > daily.remaining) {
+    return {
+      success: false,
+      error: 'daily_limit_exceeded',
+      sent: daily.sent,
+      limit: daily.limit,
+      remaining: daily.remaining,
+      resetTimestamp: daily.resetTimestamp,
+    };
+  }
+
+  const senderPoints = getPointsData(guildId, senderId);
+  if (senderPoints.balance < cleanAmount) {
+    return {
+      success: false,
+      error: 'insufficient_balance',
+      balance: senderPoints.balance,
+      needed: cleanAmount - senderPoints.balance,
+    };
+  }
+
+  const receiverPoints = getPointsData(guildId, receiverId);
+  const receiverSpace = Math.max(0, receiverPoints.walletCap - receiverPoints.balance);
+  if (receiverSpace <= 0) {
+    return {
+      success: false,
+      error: 'receiver_wallet_full',
+      receiverBalance: receiverPoints.balance,
+      receiverCap: receiverPoints.walletCap,
+    };
+  }
+
+  if (cleanAmount > receiverSpace) {
+    return {
+      success: false,
+      error: 'receiver_wallet_overflow',
+      receiverBalance: receiverPoints.balance,
+      receiverCap: receiverPoints.walletCap,
+      maxReceivable: receiverSpace,
+    };
+  }
+
+  const nextSenderBalance = senderPoints.balance - cleanAmount;
+  const nextReceiverBalance = receiverPoints.balance + cleanAmount;
+  const nextDailySent = daily.sent + cleanAmount;
+
+  db.set(`points_${guildId}_${senderId}_wallet`, nextSenderBalance);
+  db.set(`points_${guildId}_${receiverId}_wallet`, nextReceiverBalance);
+  db.set(`transferDaily_${guildId}_${senderId}`, {
+    date: daily.date,
+    sent: nextDailySent,
+  });
+
+  return {
+    success: true,
+    amount: cleanAmount,
+    senderBalance: nextSenderBalance,
+    senderCap: senderPoints.walletCap,
+    receiverBalance: nextReceiverBalance,
+    receiverCap: receiverPoints.walletCap,
+    dailySent: nextDailySent,
+    dailyLimit: daily.limit,
+    dailyRemaining: Math.max(0, daily.limit - nextDailySent),
+    resetTimestamp: daily.resetTimestamp,
+  };
+}
+
 /**
  * Ambil konfigurasi Custom Role Shop di guild
  * Default:
@@ -1030,6 +1160,9 @@ function getCustomRoleConfig(guildId) {
   const maxDurationDays = typeof cfg.maxDurationDays === 'number' && cfg.maxDurationDays >= 7
     ? cfg.maxDurationDays
     : DEFAULT_MAX_DURATION_DAYS;
+  const dailyTransferLimit = typeof cfg.dailyTransferLimit === 'number' && cfg.dailyTransferLimit >= 0
+    ? cfg.dailyTransferLimit
+    : DEFAULT_DAILY_TRANSFER_LIMIT;
 
   return {
     enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : true,
@@ -1043,6 +1176,7 @@ function getCustomRoleConfig(guildId) {
     maxServerRoles,
     minOverallLevel,
     maxDurationDays,
+    dailyTransferLimit,
     editPrice: typeof cfg.editPrice === 'number' && cfg.editPrice >= 0 ? cfg.editPrice : DEFAULT_CUSTOM_ROLE_EDIT_PRICE,
     hoistPrice: typeof cfg.hoistPrice === 'number' && cfg.hoistPrice >= 0 ? cfg.hoistPrice : DEFAULT_HOIST_UNLOCK_PRICE,
     shareSlotPrice: typeof cfg.shareSlotPrice === 'number' && cfg.shareSlotPrice >= 1 ? cfg.shareSlotPrice : DEFAULT_SHARE_SLOT_PRICE,
@@ -1398,6 +1532,8 @@ module.exports = {
   resetUserPoints,
   resetAllMemberPoints,
   adjustBonusPoints,
+  getDailyTransferStatus,
+  transferPoints,
   getCustomRoleConfig,
   getCustomRolePlanInfo,
   getActiveCustomRoleCount,

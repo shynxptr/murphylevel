@@ -155,6 +155,7 @@ const {
   checkAndCleanupExpiredCustomRoles,
 } = require('./utils/customRoleComponents');
 const { handleBratMessageCommand } = require('./commands/bratt');
+const { executePointTransfer } = require('./commands/transfer');
 
 client.on(Events.InteractionCreate, async (interaction) => {
   // Custom Role Panel Interactions (button, modal, user select menu dengan prefix "cr_")
@@ -403,6 +404,45 @@ client.on(Events.MessageCreate, async (message) => {
       .replace(/^[a-zA-Z]+\s*/, '');
     const forceGif = commandName.endsWith('gif');
     await handleBratMessageCommand(message, rawBratText, forceGif);
+    return;
+  }
+
+  // Shortcut Transfer Poin (!transfer @user <jumlah> [catatan] atau !tf @user <jumlah> [catatan])
+  if (['transfer', 'tf', 'pay'].includes(commandName)) {
+    try {
+      const targetArg = args[0] || '';
+      const mentionMatch = targetArg.match(/^<@!?(\d+)>$/) || targetArg.match(/^(\d{17,20})$/);
+      let targetUser = null;
+      if (mentionMatch) {
+        const targetId = mentionMatch[1];
+        targetUser =
+          message.mentions.users.get(targetId) ||
+          message.client.users.cache.get(targetId) ||
+          (await message.client.users.fetch(targetId).catch(() => null));
+      }
+      const amount = parseInt(args[1], 10);
+      const note = args.slice(2).join(' ').trim() || null;
+
+      const pseudo = {
+        guild: message.guild,
+        user: message.author,
+        member: message.member,
+        channel: message.channel,
+        async reply(payload) {
+          if (typeof payload === 'string') {
+            return message.reply({ content: payload, allowedMentions: { repliedUser: false } }).catch(() => null);
+          }
+          const { content: msgContent, embeds, files, components } = payload;
+          return message
+            .reply({ content: msgContent, embeds, files, components, allowedMentions: { repliedUser: false } })
+            .catch(() => null);
+        },
+      };
+
+      await executePointTransfer(pseudo, targetUser, amount, note);
+    } catch (err) {
+      console.error(`❌ Error di shortcut !${commandName}:`, err);
+    }
     return;
   }
 

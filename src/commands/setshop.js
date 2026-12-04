@@ -41,6 +41,13 @@ module.exports = {
         )
         .addIntegerOption((opt) =>
           opt
+            .setName('daily_transfer_limit')
+            .setDescription('Limit maksimal kirim transfer poin per user per hari (default: 20, isi 0 untuk nonaktif)')
+            .setMinValue(0)
+            .setRequired(false)
+        )
+        .addIntegerOption((opt) =>
+          opt
             .setName('max_server_roles')
             .setDescription('Batas maksimal Custom Role aktif di server (default: 75 dari sisa slot Discord)')
             .setMinValue(1)
@@ -166,6 +173,7 @@ module.exports = {
       const price14d = interaction.options.getInteger('price_14d');
       const price28d = interaction.options.getInteger('price_28d');
       const walletCap = interaction.options.getInteger('wallet_cap');
+      const dailyTransferLimit = interaction.options.getInteger('daily_transfer_limit');
       const maxServerRoles = interaction.options.getInteger('max_server_roles');
       const minOverallLevel = interaction.options.getInteger('min_overall_level');
       const shareSlotPrice = interaction.options.getInteger('share_slot_price');
@@ -181,6 +189,7 @@ module.exports = {
         updates.price30d = price28d;
       }
       if (walletCap !== null && walletCap !== undefined) updates.walletCap = walletCap;
+      if (dailyTransferLimit !== null && dailyTransferLimit !== undefined) updates.dailyTransferLimit = dailyTransferLimit;
       if (maxServerRoles !== null && maxServerRoles !== undefined) updates.maxServerRoles = maxServerRoles;
       if (minOverallLevel !== null && minOverallLevel !== undefined) updates.minOverallLevel = minOverallLevel;
       if (shareSlotPrice !== null && shareSlotPrice !== undefined) updates.shareSlotPrice = shareSlotPrice;
@@ -201,6 +210,11 @@ module.exports = {
           { name: '🗓️ Paket 14 Hari', value: `**${updated.price14d} Poin**`, inline: true },
           { name: '🌟 Paket 28 Hari', value: `**${updated.price28d} Poin**`, inline: true },
           { name: '🪙 Limit Dompet Poin', value: `**Maks. ${updated.walletCap} Poin**`, inline: true },
+          {
+            name: '💸 Limit Transfer Harian',
+            value: updated.dailyTransferLimit > 0 ? `**Maks. ${updated.dailyTransferLimit} Poin / hari**` : '🔒 Nonaktif (0)',
+            inline: true,
+          },
           { name: '📦 Kuota Role Server', value: `**${activeRoles} / ${updated.maxServerRoles} Slot**`, inline: true },
           { name: '🔓 Syarat Level Buat Role', value: `**Min. Overall Lv.${updated.minOverallLevel}**`, inline: true },
           { name: '🤝 +1 Slot Share', value: `**${updated.shareSlotPrice} Poin**`, inline: true },

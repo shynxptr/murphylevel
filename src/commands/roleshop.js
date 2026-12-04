@@ -16,6 +16,7 @@ const {
   positionRoleBelowBot,
   ensureActiveCustomRole,
 } = require('../utils/customRoleComponents');
+const { executePointTransfer } = require('./transfer');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -108,6 +109,29 @@ module.exports = {
             .setAutocomplete(true)
         )
     )
+    // Subcommand: transfer
+    .addSubcommand((sub) =>
+      sub
+        .setName('transfer')
+        .setDescription('Transfer Level Points ke member lain (0% pajak, dengan limit harian)')
+        .addUserOption((opt) =>
+          opt.setName('user').setDescription('Member tujuan penerima poin').setRequired(true)
+        )
+        .addIntegerOption((opt) =>
+          opt
+            .setName('amount')
+            .setDescription('Jumlah poin yang ingin ditransfer (minimal 1)')
+            .setMinValue(1)
+            .setRequired(true)
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('catatan')
+            .setDescription('Pesan/catatan singkat untuk penerima (opsional)')
+            .setMaxLength(120)
+            .setRequired(false)
+        )
+    )
     // Subcommand: help
     .addSubcommand((sub) =>
       sub
@@ -146,6 +170,15 @@ module.exports = {
     if (sub === 'help') {
       const embed = buildShopHelpEmbed(guild, userId);
       await interaction.reply({ embeds: [embed] });
+      return;
+    }
+
+    // =================== TRANSFER ===================
+    if (sub === 'transfer') {
+      const targetUser = interaction.options.getUser('user');
+      const amount = interaction.options.getInteger('amount');
+      const note = interaction.options.getString('catatan');
+      await executePointTransfer(interaction, targetUser, amount, note);
       return;
     }
 
@@ -308,6 +341,7 @@ module.exports = {
     if (sub === 'points') {
       const targetUser = interaction.options.getUser('user') || interaction.user;
       const points = db.getPointsData(guildId, targetUser.id);
+      const transferStatus = db.getDailyTransferStatus(guildId, targetUser.id);
       const userCustom = ensureActiveCustomRole(guild, targetUser.id);
       const customRoleObj = userCustom ? guild.roles.cache.get(userCustom.roleId) : null;
 
@@ -356,6 +390,13 @@ module.exports = {
             value: customRoleObj
               ? `${customRoleObj} (\`${userCustom.color}\`) • Shared: ${(userCustom.sharedWith || []).length}/${userCustom.maxShares || 0}${expInfo}`
               : 'Belum punya',
+            inline: false,
+          },
+          {
+            name: '💸 Kuota Transfer Poin Harian',
+            value: transferStatus.enabled
+              ? `Terpakai **${transferStatus.sent} / ${transferStatus.limit} Poin** • Sisa **${transferStatus.remaining} Poin** • Reset <t:${transferStatus.resetTimestamp}:R>\n*Gunakan \`/transfer @user <jumlah>\` atau \`!tf @user <jumlah>\` (0% pajak).*`
+              : '🔒 *Fitur transfer poin sedang dinonaktifkan oleh admin.*',
             inline: false,
           }
         )
